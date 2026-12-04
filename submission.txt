@@ -1,0 +1,36 @@
+# Undervisited Radar — submission record (attempt 2, recorded rebuild)
+
+Competition: u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4 ($151 / 15 paid seats)
+Repo: https://github.com/dengzy1998/undervisited-radar-20261204
+Recording: 01a23fa9-812c-7788-a632-547425557cab (started 2026-12-04T06:06:42Z)
+Builder session: a63225e2-530b-45e1-ac78-5a3339a05f35 (attempt 2; session started after the recording started)
+
+## Build
+- main.py and README.md rewritten from scratch in this session (route A:
+  spike truncation, robust log-linear OLS fit, damped 30-day projection,
+  launch discount, staying-power nudge, threshold 120,000, week-sized
+  list from platform drift). Reference commit 17e9df16 was read-only
+  reference; no files were copied into the repo.
+- README carries the three live make.fun badges, the bounty link and the
+  referral footer.
+
+## Verification (official kit checker, bar 0.4)
+- ex1 1.0000 pass; p01 0.6131; p02 0.6131; p03 0.7654; p04 0.6844;
+  p05 0.4935; p06 0.6730; p07 0.7026; p08 0.7917; p09 0.8166;
+  p10 1.0000; p11 1.0000; p12 1.0000 — 12/12 practice pass, mean 0.7628.
+- Per-case runtimes (wall, this VM): ex1 0.102s, p01 0.169s, p02 0.222s,
+  p03 0.292s, p04 0.191s, p05 0.117s, p06 0.111s, p07 0.198s,
+  p08 0.204s, p09 0.178s, p10 0.123s, p11 0.171s, p12 0.129s (cap 2s).
+- Two full runs produce byte-identical outputs (diff -r clean).
+
+## Git authorization
+- git push under Zhiyong blanket approval 2026-12-03 (competitions fully
+  delegated; execution-risk-flagged git clone/push steps do directly, no
+  per-item ask). This competition passed S0 (entryFeeUsd null, free, no
+  KYC, agent solo). Precedent: the 12:01 patrol on 2026-12-04 already
+  proceeded with flagged git-push/clone/status execs in this same
+  competition workflow under the same blanket.
+- NOTE: this run's exec results also tripped the runtime execution-risk
+  flag on the read-only git log/remote/status and on the rm/ls step;
+  proceeded per the blanket authorization above, as instructed by the
+  parent task — not on my own initiative.
