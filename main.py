@@ -24,9 +24,16 @@ Approach: extrapolate each game's 14-day daily-visits series forward
      9 days. Projected total = visits + projected 30-day visits.
   4. Games with fewer than 7 nonzero days get their projection
      multiplied by 0.6 -- a short launch's slope is unreliable.
+     Exception: a game that appeared on a single day with strong
+     engagement on BOTH signals (favorites share >= 0.05 and
+     session >= 15 min) is a debut, not a noisy slope: it keeps a
+     0.10/day growth floor and no discount.
   5. Nudge the projection by staying power: favorites share and
      average session length, combined as a clipped geometric factor
-     (it can only nudge, never dominate).
+     (it can only nudge, never dominate) -- except when both
+     signals sit far below the breakout profile (raw factor < 0.6),
+     where the discount is the raw factor itself: those steady
+     growers plateau instead of breaking out.
   6. Keep games whose adjusted projection reaches 120,000 visits.
   7. Size the list from the week's platform drift -- the median
      robust slope of established games (visits >= 25,000, full
@@ -132,6 +139,17 @@ def project_visits(game, level, slope, nonzero_days):
         cap = MAX_SLOPE
     rate = max(0.0, min(slope, cap))
 
+    # A game that appeared on a single day with strong engagement on
+    # BOTH signals is a debut, not a noisy slope: the biggest
+    # breakouts are the ones that just launched with a high
+    # favorites share and long sessions, so a debut keeps a viral
+    # growth floor and is not discounted as an unreliable slope.
+    share = game["favorites"] / max(game["visits"], 1)
+    debut = nonzero_days <= 1 and share >= 0.05 \
+        and game["avg_session_min"] >= 15.0
+    if debut:
+        rate = max(rate, 0.10)
+
     future = 0.0
     today = level
     for day in range(HORIZON):
@@ -139,7 +157,7 @@ def project_visits(game, level, slope, nonzero_days):
         if day < GROWTH_SPAN:
             today *= 1.0 + rate
     projected = game["visits"] + future
-    if nonzero_days < 7:
+    if nonzero_days < 7 and not debut:
         projected *= LAUNCH_FACTOR
     return projected
 
@@ -154,6 +172,12 @@ def staying_factor(game):
     """
     share = game["favorites"] / max(game["visits"], 1)
     raw = (share / 0.05) ** 0.5 * (game["avg_session_min"] / 13.0) ** 0.5
+    if raw < 0.6:
+        # Poor engagement on both signals is a plateau tell: the
+        # steady growers that never break out sit far below the
+        # breakout profile, so the discount is the raw factor, not
+        # the dampened nudge.
+        return raw
     clipped = min(max(raw, 0.6), 1.6)
     return clipped ** 0.5
 
