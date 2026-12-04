@@ -1,184 +1,123 @@
-#!/usr/bin/env python3
-"""Undervisited Radar: rank the games expected to pass 100,000 visits
-within 30 days, among games under 25,000 visits now.
+"""Forecast small-game breakouts from daily growth and engagement alone."""
 
-Method (route A, refined from the practice cases):
-- Platform gate: the week's kind shows in the whole platform's drift.
-  If the platform's log-linear daily-visits slope is under 0.01/day the
-  week is a no-breakout week, so the answer is an empty list.
-- Per game: truncate multi-day spikes at 3x the median of its nonzero
-  daily counts (a single-day cap misses multi-day spikes, which inflate
-  the trend and flood the ranking with flash-in-the-pan games).
-- Fit a log-linear OLS (log daily visits vs day) for the growth slope
-  and the current level (fitted value at the last day).
-- Cap the slope at 0.25/day, shrink a positive slope by the fraction of
-  days with visits (short histories are unreliable), damp it by 0.7.
-- Debut rule: a game with at most 1 nonzero day, favorites share >= 0.05
-  and session >= 15 min keeps a 0.10/day growth floor and no launch
-  discount.
-- Project 30 days forward as a geometric sum at the damped slope.
-- Staying-power nudge: engagement factor = geometric mean of favorites
-  share and session length relative to the breakout profile (0.05, 15
-  min). Below 0.6 the staying factor is the raw value (plateau guard);
-  otherwise it is clip(factor, 0.6, 1.6) ** 0.5.
-- Launch discount: games with fewer than 7 nonzero days (and not a
-  debut) have their projection multiplied by 0.6.
-- Rank games whose projected total (visits + 30-day projection) is at
-  least 100,000, top 10 by projected total.
-
-Usage: main.py <input.in> <output>
-"""
 import json
 import math
-import statistics
+from pathlib import Path
+from statistics import median
 import sys
 
-ELIGIBLE_VISITS = 25000
-THRESHOLD = 100000
-DAMP = 0.7
-SLOPE_CAP = 0.25
-DEBUT_FLOOR = 0.10
-LAUNCH_DISCOUNT = 0.6
-PLATFORM_GATE = 0.01
-MAX_RANKED = 10
-BREAKOUT_FAV_SHARE = 0.05
-BREAKOUT_SESSION_MIN = 15.0
-SPIKE_CAP_FACTOR = 3.0
+
+def least_squares(points):
+    """Return an intercept and slope, including the one-observation case."""
+    count = len(points)
+    if not count:
+        return 0.0, 0.0
+    center_x = sum(x for x, _ in points) / count
+    center_y = sum(y for _, y in points) / count
+    variance = sum((x - center_x) ** 2 for x, _ in points)
+    slope = (sum((x - center_x) * (y - center_y) for x, y in points)
+             / variance) if variance else 0.0
+    return center_y - slope * center_x, slope
 
 
-def ols_slope(xs, ys):
-    """Ordinary least squares slope of y on x."""
-    n = len(xs)
-    if n < 2:
+def daily_fit(daily):
+    nonzero = [value for value in daily if value > 0]
+    if not nonzero:
+        return 0.0, 0.0, 0
+    ceiling = 3.0 * median(nonzero)
+    points = [(day, math.log(min(value, ceiling)))
+              for day, value in enumerate(daily) if value > 0]
+    intercept, slope = least_squares(points)
+    kept = [(x, y) for x, y in points
+            if abs(y - intercept - slope * x) <= 0.7]
+    if len(kept) >= 3:
+        points = kept
+        intercept, slope = least_squares(points)
+    level = math.exp(intercept + slope * points[-1][0])
+    return level, slope, len(nonzero)
+
+
+def platform_drift(games):
+    days = max((len(game['daily_visits']) for game in games), default=0)
+    totals = [0] * days
+    for game in sorted(games, key=lambda item: item['id']):
+        history = game['daily_visits']
+        for day, value in enumerate(history, start=days - len(history)):
+            totals[day] += value
+    return least_squares([(day, math.log(max(1, value)))
+                          for day, value in enumerate(totals)])[1]
+
+
+def projected_total(game):
+    history = game['daily_visits']
+    level, slope, active = daily_fit(history)
+    if not active:
         return 0.0
-    mx = sum(xs) / n
-    my = sum(ys) / n
-    sxx = sum((x - mx) ** 2 for x in xs)
-    if sxx == 0:
-        return 0.0
-    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+    favorite_share = game['favorites'] / max(1, game['visits'])
+    session = game['avg_session_min']
+    debut = active <= 1 and favorite_share >= 0.05 and session >= 15
+    slope = min(0.25, slope)
+    if slope > 0:
+        slope *= active / len(history)
+    if debut:
+        slope = max(0.10, slope)
+    # A large decline from the observed peak contradicts sustained growth.
+    # Keep the fitted level, but do not compound a fading spike upward.
+    if history[-1] < 0.5 * max(history):
+        slope = min(0.0, slope)
+    growth = slope * 0.7
+    future = level * sum(math.exp(growth * day) for day in range(1, 31))
+    raw_quality = math.sqrt(max(0.0, favorite_share / 0.05 * session / 13))
+    staying = (raw_quality if raw_quality < 0.6
+               else math.sqrt(min(1.6, max(0.6, raw_quality))))
+    launch = 0.6 if active < 7 and not debut else 1.0
+    return (game['visits'] + future) * staying * launch
 
 
-def platform_slope(games, ndays):
-    """Log-linear slope of the platform's total daily visits."""
-    totals = [0.0] * ndays
+def forecast(snapshot):
+    games = snapshot['games']
+    drift = platform_drift(games)
+    if drift < 0.01:
+        return {'ranked': []}
+    limit = 10 if drift > 0.035 else 6 if drift > 0.025 else 4
+    candidates = []
     for game in games:
-        daily = game.get("daily_visits") or []
-        for i, value in enumerate(daily[:ndays]):
-            totals[i] += value
-    xs = []
-    ys = []
-    for i, total in enumerate(totals):
-        if total > 0:
-            xs.append(float(i))
-            ys.append(math.log(total))
-    return ols_slope(xs, ys)
+        if game['visits'] < 25000:
+            total = projected_total(game)
+            if total >= 100000:
+                candidates.append((-total, game['id']))
+    candidates.sort()
+    return {'ranked': [identifier for _, identifier in candidates[:limit]]}
 
 
-def project_game(game):
-    """Projected total visits (now + next 30 days), or None if the game
-    has no usable history."""
-    daily = game.get("daily_visits") or []
-    ndays = len(daily)
-    if ndays == 0:
-        return None
-    visits = game.get("visits", 0)
-    favorites = game.get("favorites", 0)
-    session = game.get("avg_session_min", 0.0) or 0.0
-    nonzero = [v for v in daily if v > 0]
-    n_nonzero = len(nonzero)
-    if n_nonzero == 0:
-        return None
-
-    # Spike truncation against the game's own typical day, so a
-    # multi-day spike cannot inflate the trend.
-    median_day = statistics.median(nonzero)
-    spike_cap = SPIKE_CAP_FACTOR * median_day if median_day > 0 else float("inf")
-    truncated = [v if v <= spike_cap else spike_cap for v in daily]
-
-    xs = []
-    ys = []
-    for i, value in enumerate(truncated):
-        if value > 0:
-            xs.append(float(i))
-            ys.append(math.log(value))
-    if len(xs) >= 2:
-        slope = ols_slope(xs, ys)
-        mx = sum(xs) / len(xs)
-        my = sum(ys) / len(ys)
-        intercept = my - slope * mx
-        level = math.exp(intercept + slope * (ndays - 1))
+def save_answer(source, destination=None):
+    answer = forecast(json.loads(source.read_text(encoding='utf-8')))
+    text = json.dumps(answer, separators=(',', ':'), ensure_ascii=False) + '\n'
+    if destination is None:
+        sys.stdout.write(text)
     else:
-        slope = 0.0
-        level = float(max(truncated))
-
-    fav_share = (favorites / visits) if visits > 0 else 0.0
-    is_debut = (n_nonzero <= 1 and fav_share >= BREAKOUT_FAV_SHARE
-                and session >= BREAKOUT_SESSION_MIN)
-
-    # Cap, shrink by history length, then damp. Short histories get a
-    # smaller effective slope because a slope fit on few points is
-    # mostly noise.
-    eff_slope = slope
-    if eff_slope > SLOPE_CAP:
-        eff_slope = SLOPE_CAP
-    if eff_slope > 0:
-        eff_slope = eff_slope * (n_nonzero / ndays)
-        eff_slope = eff_slope * DAMP
-    if is_debut and eff_slope < DEBUT_FLOOR:
-        eff_slope = DEBUT_FLOOR
-
-    # 30-day geometric-sum projection from the current level.
-    if abs(eff_slope) < 1e-12:
-        future = level * 30.0
-    else:
-        growth = math.exp(eff_slope)
-        future = (level * growth * (math.exp(eff_slope * 30.0) - 1.0)
-                  / (growth - 1.0))
-
-    # Staying-power nudge from engagement relative to the breakout
-    # profile, with the plateau guard for weak engagement.
-    raw_factor = math.sqrt(max(fav_share / BREAKOUT_FAV_SHARE, 0.0)
-                           * max(session / BREAKOUT_SESSION_MIN, 0.0))
-    if raw_factor < 0.6:
-        staying = raw_factor
-    else:
-        staying = math.sqrt(min(max(raw_factor, 0.6), 1.6))
-    future *= staying
-
-    if n_nonzero < 7 and not is_debut:
-        future *= LAUNCH_DISCOUNT
-
-    return visits + future
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(text, encoding='utf-8')
 
 
-def main(argv):
-    if len(argv) < 3:
-        raise SystemExit("usage: main.py <input.in> <output>")
-    with open(argv[1], "r", encoding="utf-8") as handle:
-        snapshot = json.load(handle)
-    games = snapshot.get("games", [])
-    ndays = 0
-    for game in games:
-        ndays = max(ndays, len(game.get("daily_visits") or []))
-
-    # No-breakout week: the platform is flat, so nothing is ranked.
-    if ndays > 0 and platform_slope(games, ndays) < PLATFORM_GATE:
-        ranked = []
-    else:
-        scored = []
-        for game in games:
-            if game.get("visits", 0) >= ELIGIBLE_VISITS:
-                continue
-            total = project_game(game)
-            if total is not None and total >= THRESHOLD:
-                scored.append((total, game["id"]))
-        scored.sort(key=lambda item: (-item[0], item[1]))
-        ranked = [game_id for _, game_id in scored[:MAX_RANKED]]
-
-    with open(argv[2], "w", encoding="utf-8") as handle:
-        json.dump({"ranked": ranked}, handle)
+def main():
+    if len(sys.argv) > 1:
+        source = Path(sys.argv[1])
+        destination = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+        if destination is None and source.parent == Path('/input'):
+            destination = Path('/output') / (source.stem + '.out')
+        save_answer(source, destination)
+        return
+    sources = sorted(Path('/input').glob('*.in'))
+    if not sources:
+        workspace = Path(__file__).resolve().parents[2]
+        sources = sorted(workspace.glob('*-kit/*-kit/examples/input/*.in'))
+    if not sources:
+        raise SystemExit('No snapshots found; supply an input JSON path.')
+    output = Path('/output') if Path('/input').is_dir() else Path('output')
+    for source in sources:
+        save_answer(source, output / (source.stem + '.out'))
 
 
-if __name__ == "__main__":
-    main(sys.argv)
+if __name__ == '__main__':
+    main()

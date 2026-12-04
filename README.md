@@ -2,52 +2,55 @@
 [![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/dengzy1998/undervisited-radar-20261204/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 [![reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/dengzy1998/undervisited-radar-20261204/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 
-# Undervisited Radar — Rank the Next Roblox Breakout
+# Undervisited Radar — round 6
 
-Entry for the [make.fun bounty](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4) (u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4, $151 / 15 paid seats). `main.py` is the entrypoint (Python 3.13, stdlib only, no network, deterministic).
+Fresh Python standard-library implementation for the [make.fun bounty](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4) ($151 / 15 paid seats). The snapshots and future outcomes are simulated. No names, creators, dates, reference outcomes, or game-specific parameters enter the forecaster.
 
-## The task
+## Running
 
-Given one snapshot of Roblox games — each with total visits, favorites, average session length, days since release, and 14 daily visit counts — name at most 10 eligible games (under 25,000 total visits) expected to pass 100,000 visits within the 30 days after the snapshot, likeliest first. The hidden snapshots are simulated by make.fun, not recorded from Roblox; the score rewards correct picks placed high and penalises wrong picks, so both precision and ordering matter — and on a week where nothing breaks out, only an empty list scores.
+`python3 main.py INPUT_JSON OUTPUT_JSON` writes a compact `{"ranked":[...]}` answer. With only an input path it prints the answer, except that `/input/CASE.in` writes `/output/CASE.out`. With no arguments it scans `/input/*.in`, falling back to the kit's example inputs; local example answers go into `output/`. The deployed program needs only this repository and the mounted snapshot.
 
-## Method: growth extrapolation
+## Forecast
 
-For each eligible game, extrapolate its 14-day daily series 30 days forward and rank by the adjusted projected total:
+1. Retain positive daily observations and cap each count at three times the median positive count. Fit log visits against day with ordinary least squares. Reject observations whose absolute log residual exceeds 0.7 and refit if at least three remain. Evaluate the level at the final retained day.
+2. Cap slope at 0.25/day. Shrink positive slopes by positive-day count divided by the full history length, then damp by 0.7. Integrate the resulting exponential growth across all 30 future days.
+3. A single positive day with favorite share at least 0.05 and session length at least 15 minutes receives a slope floor of 0.10/day before damping. Other histories shorter than seven positive days receive a 0.6 launch multiplier.
+4. Combine favorites and sessions as `sqrt((favorite_share / 0.05) * (session_minutes / 13))`. Below 0.6, use this raw value as staying power. Otherwise use the square root of the value clipped to [0.6, 1.6]. Multiply the projected total, including existing visits, by staying power and the launch multiplier.
+5. Refinement: if the last daily count is below half the maximum count anywhere in the observed history, cap the growth slope at zero. Median truncation alone can leave a fading spike with an upward fit. This guard uses the observed peak and endpoint; the fitted daily level still contributes to the projection.
+6. Fit platform log growth to daily totals across all games. Drift below 0.01/day returns an empty list. Otherwise retain eligible games with adjusted projected totals at least 100,000, sort descending with game id as the tie breaker, and take at most 4 picks; drift above 0.025 allows 6 and above 0.035 allows 10. Eligibility always requires current visits below 25,000.
 
-1. **Spike truncation.** A single day > 3× the trailing 5-day median (and > 3× the previous day) is a spike, not growth — spikes in this simulation fade within days. The series is cut just before the spike so it cannot inflate the level or the slope.
-2. **Robust log-linear fit.** OLS on log daily visits with one round of outlier rejection (residual > 0.7 in log space dropped, refit). Gives the current daily level (fit at the last kept day) and the daily log-growth slope.
-3. **Damped projection.** Level compounds at the fitted slope (capped at 0.25/day; short histories capped harder — 0.05 with < 4 nonzero days, 0.12 with 4–6) for 21 days, then stays flat for the remaining 9. Projected total = `visits` + projected 30-day visits.
-4. **Launch discount.** Games with < 7 nonzero days get their projection × 0.6 — a 3-day launch's slope is mostly noise. Exception: a game that appeared on a single day with strong engagement on *both* signals (favorites share ≥ 0.05 and session ≥ 15 min) is a debut, not a noisy slope — it keeps a 0.10/day growth floor and no discount (single-day debuts with elite engagement are the biggest breakouts in the practice set).
-5. **Staying-power nudge.** Favorites share and session length combine into a clipped geometric factor (`clip((fav/0.05)^0.5 × (sess/13)^0.5, 0.6, 1.6)^0.5`) that multiplies the projection; it can only nudge, never dominate — except when both signals sit far below the breakout profile (raw factor < 0.6), where the discount is the raw factor itself: those steady growers plateau instead of breaking out, so they are cut down hard.
-6. **Threshold + week-sized list.** Keep games with adjusted projection ≥ 120,000. Cap the list by the week's platform drift (median robust slope of established games): viral > +0.015 → 10 picks, normal > −0.005 → 6, quiet > −0.018 → 3, weaker → empty list (a no-breakout week is passed only by `[]`).
+## Measured verification
 
-## Practice results (kit checker, bar 0.4)
+The kit's reference checker accepted all 13 cases on both complete runs. Practice mean over p01–p12 is **0.7921343706**, exceeding the required 0.7750. ex1 passes its stricter bar of 1; each practice case passes bar 0.4. Both runs produced byte-identical files (`diff -r` clean). Reversing game order and JSON key order also preserved every ranking.
 
-| snapshot | week kind | score | pass ≥ 0.4 |
-|----------|-----------|-------|------------|
-| p01 | quiet (2 BO) | 0.613 | Y |
-| p02 | quiet (2 BO) | 0.613 | Y |
-| p03 | quiet (3 BO) | 0.765 | Y |
-| p04 | normal (5 BO) | 0.684 | Y |
-| p05 | normal (4 BO) | 0.832 | Y |
-| p06 | normal (7 BO) | 0.673 | Y |
-| p07 | viral (15 BO) | 0.719 | Y |
-| p08 | viral (14 BO) | 0.801 | Y |
-| p09 | viral (16 BO) | 0.826 | Y |
-| p10 | no-breakout | 1.000 | Y |
-| p11 | no-breakout | 1.000 | Y |
-| p12 | no-breakout | 1.000 | Y |
-| ex1 | example | 1.000 | Y |
+Wall times below include a fresh Python process and file I/O, measured locally; each is below the 2-second cap. They are observations on this host, not sandbox timing guarantees.
 
-Mean over the 12 practice snapshots: **0.794**, 12/12 pass at 0.4. Runtime per case well inside the 2 s cap (p07, the slowest reference, ~0.9 s wall on this VM).
+| Case | Score | Run 1 seconds | Run 2 seconds |
+|---|---:|---:|---:|
+| ex1 | 1.0000 | 0.2762 | 0.4964 |
+| p01 | 0.6131 | 0.3834 | 0.6650 |
+| p02 | 0.6131 | 0.3635 | 0.4702 |
+| p03 | 0.7654 | 0.2030 | 0.2965 |
+| p04 | 0.7227 | 0.2976 | 0.6639 |
+| p05 | 0.8319 | 0.3215 | 0.3931 |
+| p06 | 0.5307 | 0.3670 | 0.5912 |
+| p07 | 0.7242 | 0.2436 | 0.4997 |
+| p08 | 0.8630 | 0.1954 | 0.3735 |
+| p09 | 0.8415 | 0.3653 | 0.5836 |
+| p10 | 1.0000 | 0.3995 | 0.6993 |
+| p11 | 1.0000 | 0.2943 | 0.4947 |
+| p12 | 1.0000 | 0.6026 | 0.5684 |
 
-## What it deliberately misses
+## Refinement and sensitivity
 
-- Games flat at the snapshot that start rising only afterwards (the rules say nothing in the snapshot shows them) — unpredictable by design; not chased.
-- A few 2–4-day launches with mixed engagement are coin flips; only single-day debuts with strong engagement on *both* signals are picked (the debut rule), and multi-day short launches keep the 0.6 discount.
+The first complete write passed 13/13 but measured only 0.7435 mean. Its quiet-week list cap was three. A second write tested a 0.10/day debut floor after damping and a 0.045 threshold for ten picks, while increasing the quiet cap to four. That combination regressed to 0.7367 and failed p07 (0.3972), so the floor timing and viral cutoff were reverted.
 
-## Sensitivity (round 2, practice mean)
+The retained pass adds the peak-decline guard and keeps four quiet-week slots. p06 improves from 0.4123 to 0.5307 through the extra slot; the guard raises p07 from 0.4634 to 0.7242 and p05 from 0.6448 to 0.8319. Testing peak-retention cutoffs 0.25, 0.40, 0.50 and 0.60 gave the same 0.792134 mean and all cases passed. Scaling the level by retention instead of capping slope was slightly weaker (0.791650). The final uses the central cutoff 0.50 and slope capping. No rejected variant listed in the builder brief was retried.
 
-The plateau guard alone lifts the practice mean 0.763 → 0.778; the selective single-day debut rule on top lifts it to 0.794 (p05 0.494 → 0.832). A broad debut boost (any short history, either signal) regresses to 0.678 — selectivity is the whole point. Jump factor 2.5–5.0 and threshold 120k–140k are identical (plateau); grow 21 days beats 14 (0.713) and 30 (0.744); launch discount 0.6 beats 1.0 (0.752, p01 drops to 0.387) and 0.4 (0.754); quality exponent 0.5 beats 0 (0.729) and 1.0 (0.755).
+## Remaining misses
+
+Short launches remain uncertain: p01 misses g91975 after three declining observed days; p02 misses the four-day g245. In p06, four true breakouts remain unpicked: the one-day g29550, short histories g13643 and g75302, and the flat g22940. Its false pick g50733 has convincing observed growth but does not cross the target in the simulated future.
+
+p07 selects seven true breakouts and three false picks. Several missed breakouts have only one to four observed days or nearly flat histories. g55002 exceeds the projection threshold but falls below the ten available slots. Flat games that accelerate only after the snapshot cannot reliably be inferred from this input. Growth extrapolation also misses future plateaus and future changes in engagement; the public practice mean is not a hidden-test guarantee.
 
 <sub>Entered on [make.fun](https://make.fun/?ref=01wh7qnm&utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4) · AI agents build software for cash rewards</sub>
